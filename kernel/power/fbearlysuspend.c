@@ -27,6 +27,14 @@ static enum {
 	FB_STATE_DRAWING_OK,
 } fb_state;
 
+/*
+ * Number of userspace readers blocked in wait_for_fb_sleep. Android 9+
+ * blanks the display through the composer before early suspend and never
+ * reads that file, so only wait for userspace when someone is listening;
+ * otherwise every screen-off stalled here for a second.
+ */
+static atomic_t fb_sleep_waiters = ATOMIC_INIT(0);
+
 /* tell userspace to stop drawing, wait for it to stop */
 static void stop_drawing_early_suspend(struct early_suspend *h)
 {
@@ -34,6 +42,12 @@ static void stop_drawing_early_suspend(struct early_suspend *h)
 	unsigned long irq_flags;
 
 	spin_lock_irqsave(&fb_state_lock, irq_flags);
+	if (!atomic_read(&fb_sleep_waiters)) {
+		fb_state = FB_STATE_STOPPED_DRAWING;
+		spin_unlock_irqrestore(&fb_state_lock, irq_flags);
+		wake_up_all(&fb_state_wq);
+		return;
+	}
 	fb_state = FB_STATE_REQUEST_STOP_DRAWING;
 	spin_unlock_irqrestore(&fb_state_lock, irq_flags);
 
@@ -69,8 +83,10 @@ static ssize_t wait_for_fb_sleep_show(struct kobject *kobj,
 	char *s = buf;
 	int ret;
 
+	atomic_inc(&fb_sleep_waiters);
 	ret = wait_event_interruptible(fb_state_wq,
 				       fb_state != FB_STATE_DRAWING_OK);
+	atomic_dec(&fb_sleep_waiters);
 	if (ret && fb_state == FB_STATE_DRAWING_OK)
 		return ret;
 	else
