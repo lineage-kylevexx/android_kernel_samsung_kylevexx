@@ -190,9 +190,19 @@ static inline uid_t fib_nl_uid(struct nlattr *nla)
 	return nla_get_u32(nla);
 }
 
-static int nla_put_uid(struct sk_buff *skb, int idx, uid_t uid)
+static int fib_parse_uid_range(struct nlattr **tb, struct fib_rule_uid_range *range)
 {
-	return nla_put_u32(skb, idx, uid);
+	struct nlattr *attr = tb[FRA_UID_RANGE];
+
+	if (tb[FRA_UID_START] || tb[FRA_UID_END] ||
+	    nla_len(attr) != sizeof(*range))
+		return -EINVAL;
+
+	memcpy(range, nla_data(attr), sizeof(*range));
+	if (!uid_valid(range->end) || range->start > range->end)
+		return -EINVAL;
+
+	return 0;
 }
 
 static int fib_uid_range_match(struct flowi *fl, struct fib_rule *rule)
@@ -391,7 +401,15 @@ static int fib_nl_newrule(struct sk_buff *skb, struct nlmsghdr* nlh, void *arg)
 
 	/* UID start and end must either both be valid or both unspecified. */
 	rule->uid_start = rule->uid_end = INVALID_UID;
-	if (tb[FRA_UID_START] || tb[FRA_UID_END]) {
+	if (tb[FRA_UID_RANGE]) {
+		struct fib_rule_uid_range range;
+
+		if (fib_parse_uid_range(tb, &range))
+			goto errout_free;
+		rule->packed_uid_range = true;
+		rule->uid_start = range.start;
+		rule->uid_end = range.end;
+	} else if (tb[FRA_UID_START] || tb[FRA_UID_END]) {
 		if (tb[FRA_UID_START] && tb[FRA_UID_END]) {
 			rule->uid_start = fib_nl_uid(tb[FRA_UID_START]);
 			rule->uid_end = fib_nl_uid(tb[FRA_UID_END]);
@@ -460,6 +478,7 @@ static int fib_nl_delrule(struct sk_buff *skb, struct nlmsghdr* nlh, void *arg)
 	struct fib_rule_hdr *frh = nlmsg_data(nlh);
 	struct fib_rules_ops *ops = NULL;
 	struct fib_rule *rule, *tmp;
+	struct fib_rule_uid_range range = { 0 };
 	struct nlattr *tb[FRA_MAX+1];
 	int err = -EINVAL;
 
@@ -479,6 +498,12 @@ static int fib_nl_delrule(struct sk_buff *skb, struct nlmsghdr* nlh, void *arg)
 	err = validate_rulemsg(frh, tb, ops);
 	if (err < 0)
 		goto errout;
+
+	if (tb[FRA_UID_RANGE]) {
+		err = fib_parse_uid_range(tb, &range);
+		if (err)
+			goto errout;
+	}
 
 	list_for_each_entry(rule, &ops->rules_list, list) {
 		if (frh->action && (frh->action != rule->action))
@@ -505,6 +530,10 @@ static int fib_nl_delrule(struct sk_buff *skb, struct nlmsghdr* nlh, void *arg)
 
 		if (tb[FRA_FWMASK] &&
 		    (rule->mark_mask != nla_get_u32(tb[FRA_FWMASK])))
+			continue;
+
+		if (tb[FRA_UID_RANGE] &&
+		    (rule->uid_start != range.start || rule->uid_end != range.end))
 			continue;
 
 		if (tb[FRA_UID_START] &&
@@ -629,11 +658,20 @@ static int fib_nl_fill_rule(struct sk_buff *skb, struct fib_rule *rule,
 	if (rule->target)
 		NLA_PUT_U32(skb, FRA_GOTO, rule->target);
 
-	if (uid_valid(rule->uid_start))
-	     nla_put_uid(skb, FRA_UID_START, rule->uid_start);
+	/* Reply in the format used to install the rule. The legacy
+	 * pair already budgets more space than the packed attribute.
+	 */
+	if (rule->packed_uid_range) {
+		struct fib_rule_uid_range range = {
+			.start = rule->uid_start,
+			.end = rule->uid_end,
+		};
 
-	if (uid_valid(rule->uid_end))
-	     nla_put_uid(skb, FRA_UID_END, rule->uid_end);
+		NLA_PUT(skb, FRA_UID_RANGE, sizeof(range), &range);
+	} else if (uid_valid(rule->uid_start)) {
+		NLA_PUT_U32(skb, FRA_UID_START, rule->uid_start);
+		NLA_PUT_U32(skb, FRA_UID_END, rule->uid_end);
+	}
 
 	if (ops->fill(rule, skb, frh) < 0)
 		goto nla_put_failure;
