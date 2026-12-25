@@ -1805,6 +1805,36 @@ int kern_path_parent(const char *name, struct nameidata *nd)
 	return do_path_lookup(AT_FDCWD, name, LOOKUP_PARENT, nd);
 }
 
+/**
+ * kern_path_locked - locate and lock dentry
+ * @name: path to resolve
+ * @path: resulting parent
+ *
+ * Returns the dentry for the last component with its parent locked. The
+ * caller is responsible for unlocking the parent inode and dropping @path.
+ */
+struct dentry *kern_path_locked(const char *name, struct path *path)
+{
+	struct nameidata nd;
+	struct dentry *d;
+	int err = do_path_lookup(AT_FDCWD, name, LOOKUP_PARENT, &nd);
+	if (err)
+		return ERR_PTR(err);
+	if (nd.last_type != LAST_NORM) {
+		path_put(&nd.path);
+		return ERR_PTR(-EINVAL);
+	}
+	mutex_lock_nested(&nd.path.dentry->d_inode->i_mutex, I_MUTEX_PARENT);
+	d = lookup_one_len(nd.last.name, nd.path.dentry, nd.last.len);
+	if (IS_ERR(d)) {
+		mutex_unlock(&nd.path.dentry->d_inode->i_mutex);
+		path_put(&nd.path);
+		return d;
+	}
+	*path = nd.path;
+	return d;
+}
+
 int kern_path(const char *name, unsigned int flags, struct path *path)
 {
 	struct nameidata nd;
@@ -3562,6 +3592,7 @@ EXPORT_SYMBOL(page_readlink);
 EXPORT_SYMBOL(__page_symlink);
 EXPORT_SYMBOL(page_symlink);
 EXPORT_SYMBOL(page_symlink_inode_operations);
+EXPORT_SYMBOL(kern_path_locked);
 EXPORT_SYMBOL(kern_path);
 EXPORT_SYMBOL(vfs_path_lookup);
 EXPORT_SYMBOL(unlock_rename);
