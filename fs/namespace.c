@@ -1693,9 +1693,9 @@ static int do_remount(struct path *path, int flags, int mnt_flags,
 		err = change_mount_flags(path->mnt, flags);
 	else {
 		err = do_remount_sb2(path->mnt, sb, flags, data, 0);
-		br_write_lock(&vfsmount_lock);
+		br_write_lock(vfsmount_lock);
 		propagate_remount(mnt);
-		br_write_unlock(&vfsmount_lock);
+		br_write_unlock(vfsmount_lock);
 	}
 	if (!err) {
 		br_write_lock(vfsmount_lock);
