@@ -354,16 +354,26 @@ int propagate_umount(struct list_head *list)
 	return 0;
 }
 
-int propagate_remount(struct mount *mnt) {
+static void __propagate_remount_slaves(struct mount *mnt,
+				       struct super_block *sb,
+				       void *newdata)
+{
 	struct mount *m;
-	struct super_block *sb = mnt->mnt.mnt_sb;
-	int ret = 0;
 
-	if (sb->s_op->copy_mnt_data) {
-		for (m = first_slave(mnt); m->mnt_slave.next != &mnt->mnt_slave_list; m = next_slave(m)) {
-			sb->s_op->copy_mnt_data(m->mnt.data, mnt->mnt.data);
-		}
+	list_for_each_entry(m, &mnt->mnt_slave_list, mnt_slave) {
+		if (m->mnt.mnt_sb == sb && m->mnt.data)
+			sb->s_op->copy_mnt_data(m->mnt.data, newdata);
+		if (!list_empty(&m->mnt_slave_list))
+			__propagate_remount_slaves(m, sb, newdata);
 	}
+}
 
-	return ret;
+int propagate_remount(struct mount *mnt)
+{
+	struct super_block *sb = mnt->mnt.mnt_sb;
+
+	if (sb->s_op->copy_mnt_data && mnt->mnt.data)
+		__propagate_remount_slaves(mnt, sb, mnt->mnt.data);
+
+	return 0;
 }
